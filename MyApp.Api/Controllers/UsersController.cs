@@ -1,7 +1,6 @@
-﻿
-
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;
+﻿using Microsoft.AspNetCore.Mvc;
+using Npgsql;
+using NpgsqlTypes;
 using System.Data;
 using MyApp.Api.Models;
 
@@ -32,8 +31,8 @@ public sealed class UsersController : ControllerBase
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             return Problem(
-                title: "SQL Server is not configured.",
-                detail: "Configure the VegzoDb connection string.",
+                title: "Database is not configured.",
+                detail: "Configure the Default PostgreSQL connection string.",
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
@@ -57,20 +56,27 @@ public sealed class UsersController : ControllerBase
 
         try
         {
-            await using var connection = new SqlConnection(connectionString);
+            await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync(cancellationToken);
 
             await using var transaction =
-                (SqlTransaction)await connection.BeginTransactionAsync(
+                await connection.BeginTransactionAsync(
                     IsolationLevel.Serializable,
                     cancellationToken);
 
-            await using (var checkUser = new SqlCommand(""" SELECT [UserId] FROM [dbo].[Users] WITH (UPDLOCK, HOLDLOCK) WHERE [MobileNumber] = @MobileNumber; """, connection, transaction))
+            await using (var checkUser = new NpgsqlCommand(
+                """
+                SELECT "UserId"
+                FROM dbo."Users"
+                WHERE "MobileNumber" = @MobileNumber
+                FOR UPDATE;
+                """,
+                connection,
+                transaction))
             {
-                checkUser.Parameters.Add("@MobileNumber", SqlDbType.NVarChar, 20).Value = mobile;
+                checkUser.Parameters.Add("@MobileNumber", NpgsqlDbType.Varchar, 20).Value = mobile;
 
                 var existingUser = await checkUser.ExecuteScalarAsync(cancellationToken);
-
 
                 if (existingUser is not null && existingUser is not DBNull)
                 {
@@ -82,41 +88,32 @@ public sealed class UsersController : ControllerBase
                 }
             }
 
-
             int userId;
 
-            await using (var insertUser = new SqlCommand(
+            await using (var insertUser = new NpgsqlCommand(
                 """
-                INSERT INTO [dbo].[Users]
-                    ([FullName], [FirstName], [LastName], [MobileNumber], [Email],
-                     [PasswordHash], [IsActive], [CreatedAt], [UpdatedAt])
-                OUTPUT INSERTED.[UserId]
+                INSERT INTO dbo."Users"
+                    ("FullName", "FirstName", "LastName", "MobileNumber", "Email",
+                     "PasswordHash", "IsActive", "CreatedAt", "UpdatedAt")
                 VALUES
                     (@FullName, @FirstName, @LastName, @MobileNumber, NULL,
-                     NULL, 1, SYSUTCDATETIME(), NULL);
+                     NULL, TRUE, NOW() AT TIME ZONE 'UTC', NULL)
+                RETURNING "UserId";
                 """,
                 connection,
                 transaction))
             {
-                insertUser.Parameters
-                    .Add("@FullName", SqlDbType.NVarChar, 200).Value = fullName;
-                insertUser.Parameters
-                    .Add("@FirstName", SqlDbType.NVarChar, 100).Value = firstName;
-                insertUser.Parameters
-                    .Add("@LastName", SqlDbType.NVarChar, 100).Value =
-                        string.IsNullOrWhiteSpace(lastName)
-                            ? DBNull.Value
-                            : lastName;
-                insertUser.Parameters
-                    .Add("@MobileNumber", SqlDbType.NVarChar, 20).Value = mobile;
+                insertUser.Parameters.Add("@FullName", NpgsqlDbType.Varchar, 200).Value = fullName;
+                insertUser.Parameters.Add("@FirstName", NpgsqlDbType.Varchar, 100).Value = firstName;
+                insertUser.Parameters.Add("@LastName", NpgsqlDbType.Varchar, 100).Value =
+                    string.IsNullOrWhiteSpace(lastName) ? DBNull.Value : lastName;
+                insertUser.Parameters.Add("@MobileNumber", NpgsqlDbType.Varchar, 20).Value = mobile;
 
-                Console.WriteLine();
                 var result = await insertUser.ExecuteScalarAsync(cancellationToken);
 
                 if (result is null || result is DBNull)
                 {
-                    throw new InvalidOperationException(
-                        "SQL Server did not return UserId.");
+                    throw new InvalidOperationException("PostgreSQL did not return UserId.");
                 }
 
                 userId = Convert.ToInt32(result);
@@ -124,48 +121,35 @@ public sealed class UsersController : ControllerBase
 
             int addressId;
 
-            await using (var insertAddress = new SqlCommand(
+            await using (var insertAddress = new NpgsqlCommand(
                 """
-                INSERT INTO [dbo].[UserAddresses]
-                    ([UserId], [FullAddress], [Landmark], [Area], [City], [Pincode],
-                     [SocietyName], [WingName], [FlatNo], [IsDefault], [IsActive], [CreatedAt])
-                OUTPUT INSERTED.[AddressId]
+                INSERT INTO dbo."UserAddresses"
+                    ("UserId", "FullAddress", "Landmark", "Area", "City", "Pincode",
+                     "SocietyName", "WingName", "FlatNo", "IsDefault", "IsActive", "CreatedAt")
                 VALUES
-                    (@UserId, @FullAddress, @Landmark, @Area, N'Pune', @Pincode,
-                     @SocietyName, @WingName, @FlatNo, 1, 1, SYSUTCDATETIME());
+                    (@UserId, @FullAddress, @Landmark, @Area, 'Pune', @Pincode,
+                     @SocietyName, @WingName, @FlatNo, TRUE, TRUE, NOW() AT TIME ZONE 'UTC')
+                RETURNING "AddressId";
                 """,
                 connection,
                 transaction))
             {
-                insertAddress.Parameters
-                    .Add("@UserId", SqlDbType.Int).Value = userId;
-                insertAddress.Parameters
-                    .Add("@FullAddress", SqlDbType.NVarChar, 500)
-                    .Value = fullAddress;
-                insertAddress.Parameters
-                    .Add("@Landmark", SqlDbType.NVarChar, 200)
-                    .Value = request.NearestLocation?.Trim() ?? "";
-                insertAddress.Parameters
-                    .Add("@Area", SqlDbType.NVarChar, 100).Value = area;
-                insertAddress.Parameters
-                    .Add("@Pincode", SqlDbType.NVarChar, 10)
-                    .Value = string.IsNullOrWhiteSpace(request.Pincode)
-                        ? DBNull.Value
-                        : request.Pincode.Trim();
-                insertAddress.Parameters
-                    .Add("@SocietyName", SqlDbType.NVarChar, 200).Value = society;
-                insertAddress.Parameters
-                    .Add("@WingName", SqlDbType.NVarChar, 50).Value = wing;
-                insertAddress.Parameters
-                    .Add("@FlatNo", SqlDbType.NVarChar, 30).Value = flat;
+                insertAddress.Parameters.Add("@UserId", NpgsqlDbType.Integer).Value = userId;
+                insertAddress.Parameters.Add("@FullAddress", NpgsqlDbType.Varchar, 500).Value = fullAddress;
+                insertAddress.Parameters.Add("@Landmark", NpgsqlDbType.Varchar, 200).Value =
+                    request.NearestLocation?.Trim() ?? "";
+                insertAddress.Parameters.Add("@Area", NpgsqlDbType.Varchar, 100).Value = area;
+                insertAddress.Parameters.Add("@Pincode", NpgsqlDbType.Varchar, 10).Value =
+                    string.IsNullOrWhiteSpace(request.Pincode) ? DBNull.Value : request.Pincode.Trim();
+                insertAddress.Parameters.Add("@SocietyName", NpgsqlDbType.Varchar, 200).Value = society;
+                insertAddress.Parameters.Add("@WingName", NpgsqlDbType.Varchar, 50).Value = wing;
+                insertAddress.Parameters.Add("@FlatNo", NpgsqlDbType.Varchar, 30).Value = flat;
 
-                Console.WriteLine();
                 var result = await insertAddress.ExecuteScalarAsync(cancellationToken);
 
                 if (result is null || result is DBNull)
                 {
-                    throw new InvalidOperationException(
-                        "SQL Server did not return AddressId.");
+                    throw new InvalidOperationException("PostgreSQL did not return AddressId.");
                 }
 
                 addressId = Convert.ToInt32(result);
@@ -177,7 +161,7 @@ public sealed class UsersController : ControllerBase
                 StatusCodes.Status201Created,
                 new SaveUserProfileResponse(userId, addressId));
         }
-        catch (SqlException exception)
+        catch (PostgresException exception)
         {
             _logger.LogError(exception, "Failed to save the user profile.");
 
@@ -190,8 +174,8 @@ public sealed class UsersController : ControllerBase
 
     [HttpGet("by-mobile/{mobileNumber}")]
     public async Task<IActionResult> GetByMobileNumber(
-    string mobileNumber,
-    CancellationToken cancellationToken)
+        string mobileNumber,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(mobileNumber))
         {
@@ -203,59 +187,70 @@ public sealed class UsersController : ControllerBase
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             return Problem(
-                title: "SQL Server is not configured.",
+                title: "Database is not configured.",
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
-        const string sql = """ SELECT TOP (1)  u.UserId, u.FirstName,  u.LastName,  u.MobileNumber, a.FullAddress AS Address, a.Landmark AS NearestLocation, a.Area, a.Pincode, a.SocietyName, a.WingName, a.FlatNo FROM dbo.Users AS u   LEFT JOIN dbo.UserAddresses AS a   ON a.UserId = u.UserId  AND a.IsActive = 1  WHERE u.MobileNumber = @MobileNumber  ORDER BY  CASE WHEN a.IsDefault = 1 THEN 0 ELSE 1 END, a.CreatedAt DESC;  """;
+        const string sql =
+            """
+            SELECT
+                u."UserId",
+                u."FirstName",
+                u."LastName",
+                u."MobileNumber",
+                a."FullAddress" AS "Address",
+                a."Landmark" AS "NearestLocation",
+                a."Area",
+                a."Pincode",
+                a."SocietyName",
+                a."WingName",
+                a."FlatNo"
+            FROM dbo."Users" AS u
+            LEFT JOIN dbo."UserAddresses" AS a
+                ON a."UserId" = u."UserId"
+                AND a."IsActive" = TRUE
+            WHERE u."MobileNumber" = @MobileNumber
+              AND u."IsActive" = TRUE
+            ORDER BY a."IsDefault" DESC, a."AddressId" ASC
+            LIMIT 1;
+            """;
 
         try
         {
-            await using var connection = new SqlConnection(connectionString);
+            await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync(cancellationToken);
 
-            await using var command = new SqlCommand(sql, connection);
-            command.Parameters
-                .Add("@MobileNumber", SqlDbType.NVarChar, 20)
-                .Value = mobileNumber.Trim();
+            await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.Add("@MobileNumber", NpgsqlDbType.Varchar, 20).Value = mobileNumber.Trim();
 
-            await using var reader =
-                await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
             if (!await reader.ReadAsync(cancellationToken))
             {
-                return NotFound();
-            }
-
-            string? ReadNullableString(string columnName)
-            {
-                var ordinal = reader.GetOrdinal(columnName);
-                return reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+                return NotFound(new { error = "User not found." });
             }
 
             return Ok(new
             {
-               // userId = reader.GetInt32(reader.GetOrdinal("UserId")),
-                userId = Convert.ToInt64(reader["UserId"]),
-                firstName = ReadNullableString("FirstName"),
-                lastName = ReadNullableString("LastName"),
-                mobileNumber = ReadNullableString("MobileNumber"),
-                address = ReadNullableString("Address"),
-                nearestLocation = ReadNullableString("NearestLocation"),
-                area = ReadNullableString("Area"),
-                pincode = ReadNullableString("Pincode"),
-                societyName = ReadNullableString("SocietyName"),
-                wingName = ReadNullableString("WingName"),
-                flatNo = ReadNullableString("FlatNo")
+                UserId = reader.GetInt32(reader.GetOrdinal("UserId")),
+                FirstName = reader.IsDBNull(reader.GetOrdinal("FirstName")) ? null : reader.GetString(reader.GetOrdinal("FirstName")),
+                LastName = reader.IsDBNull(reader.GetOrdinal("LastName")) ? null : reader.GetString(reader.GetOrdinal("LastName")),
+                MobileNumber = reader.GetString(reader.GetOrdinal("MobileNumber")),
+                Address = reader.IsDBNull(reader.GetOrdinal("Address")) ? null : reader.GetString(reader.GetOrdinal("Address")),
+                NearestLocation = reader.IsDBNull(reader.GetOrdinal("NearestLocation")) ? null : reader.GetString(reader.GetOrdinal("NearestLocation")),
+                Area = reader.IsDBNull(reader.GetOrdinal("Area")) ? null : reader.GetString(reader.GetOrdinal("Area")),
+                Pincode = reader.IsDBNull(reader.GetOrdinal("Pincode")) ? null : reader.GetString(reader.GetOrdinal("Pincode")),
+                SocietyName = reader.IsDBNull(reader.GetOrdinal("SocietyName")) ? null : reader.GetString(reader.GetOrdinal("SocietyName")),
+                WingName = reader.IsDBNull(reader.GetOrdinal("WingName")) ? null : reader.GetString(reader.GetOrdinal("WingName")),
+                FlatNo = reader.IsDBNull(reader.GetOrdinal("FlatNo")) ? null : reader.GetString(reader.GetOrdinal("FlatNo"))
             });
         }
-        catch (SqlException exception)
+        catch (PostgresException exception)
         {
-            _logger.LogError(exception, "Failed to look up a user profile.");
-
+            _logger.LogError(exception, "Failed to fetch user by mobile number.");
             return Problem(
-                title: "Could not look up the user profile.",
-                statusCode: StatusCodes.Status500InternalServerError);
+            title: "Could not retrieve user profile.",
+            statusCode: StatusCodes.Status500InternalServerError);
         }
     }
 }
