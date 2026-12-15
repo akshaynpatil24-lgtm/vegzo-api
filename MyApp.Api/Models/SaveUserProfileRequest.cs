@@ -18,16 +18,16 @@ public sealed class SaveUserProfileRequest
     [StringLength(300)]
     public string? Address { get; set; }
 
-    [Required, RegularExpression(@"^(Pimple-Saudagar|Wakad|Rahatni)$")]
+    [Required, RegularExpression(@"^(?i:Pimple-Saudagar|Wakad|Rahatni|Kalewadi)$")]
     public string Area { get; set; } = "";
 
     [Required, StringLength(200)]
     public string SocietyName { get; set; } = "";
 
-    [StringLength(50)]
+    [Required, StringLength(50)]
     public string WingName { get; set; } = "";
 
-    [StringLength(30)]
+    [Required, StringLength(30)]
     public string FlatNo { get; set; } = "";
 
     [RegularExpression(@"^\d{6}$")]
