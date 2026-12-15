@@ -24,10 +24,10 @@ public sealed class SaveUserProfileRequest
     [Required, StringLength(200)]
     public string SocietyName { get; set; } = "";
 
-    [Required, StringLength(50)]
+    [StringLength(50)]
     public string WingName { get; set; } = "";
 
-    [Required, StringLength(30)]
+    [StringLength(30)]
     public string FlatNo { get; set; } = "";
 
     [RegularExpression(@"^\d{6}$")]
