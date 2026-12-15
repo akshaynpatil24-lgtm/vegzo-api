@@ -41,18 +41,28 @@ public sealed class UsersController : ControllerBase
         var mobile = request.MobileNumber.Trim();
         var area = request.Area.Trim();
         var society = request.SocietyName.Trim();
-        var wing = request.WingName.Trim();
-        var flat = request.FlatNo.Trim();
+        var wing = request.WingName?.Trim();
+        var flat = request.FlatNo?.Trim();
 
         var fullName = string.IsNullOrWhiteSpace(lastName)
             ? firstName
             : $"{firstName} {lastName}";
 
-        var fullAddress = $"Flat {flat}, Wing {wing}, {society}";
+        var addressParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(flat))
+        {
+            addressParts.Add($"Flat {flat}");
+        }
+        if (!string.IsNullOrWhiteSpace(wing))
+        {
+            addressParts.Add($"Wing {wing}");
+        }
+        addressParts.Add(society);
         if (!string.IsNullOrWhiteSpace(request.Address))
         {
-            fullAddress += $", {request.Address.Trim()}";
+            addressParts.Add(request.Address.Trim());
         }
+        var fullAddress = string.Join(", ", addressParts);
 
         try
         {
@@ -142,8 +152,8 @@ public sealed class UsersController : ControllerBase
                 insertAddress.Parameters.Add("@Pincode", NpgsqlDbType.Varchar, 10).Value =
                     string.IsNullOrWhiteSpace(request.Pincode) ? DBNull.Value : request.Pincode.Trim();
                 insertAddress.Parameters.Add("@SocietyName", NpgsqlDbType.Varchar, 200).Value = society;
-                insertAddress.Parameters.Add("@WingName", NpgsqlDbType.Varchar, 50).Value = wing;
-                insertAddress.Parameters.Add("@FlatNo", NpgsqlDbType.Varchar, 30).Value = flat;
+                insertAddress.Parameters.Add("@WingName", NpgsqlDbType.Varchar, 50).Value = wing ?? "";
+                insertAddress.Parameters.Add("@FlatNo", NpgsqlDbType.Varchar, 30).Value = flat ?? "";
 
                 var result = await insertAddress.ExecuteScalarAsync(cancellationToken);
 
