@@ -6,8 +6,26 @@ using YourProjectName.Data; // Replace with your actual namespace
 AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
 
 var builder = WebApplication.CreateBuilder(args);
+var firebaseProjectId =
+    builder.Configuration["Firebase:ProjectId"] ?? "vegzovegetable-1d049";
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
+
+var firebaseIssuer = $"https://securetoken.google.com/{firebaseProjectId}";
+builder.Services
+    .AddAuthentication(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = firebaseIssuer;
+        options.TokenValidationParameters = new Microsoft.IdentityModel.Tokens.TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = firebaseIssuer,
+            ValidateAudience = true,
+            ValidAudience = firebaseProjectId,
+            ValidateLifetime = true
+        };
+    });
 
 //    options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
 
@@ -42,6 +60,7 @@ app.UseSwaggerUI(options =>
 app.UseCors("AllowAll");
 
 
+app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 

@@ -4,7 +4,7 @@
 
 namespace MyApp.Api.Models;
 
-public sealed class SaveUserProfileRequest
+public sealed class SaveUserProfileRequest : IValidatableObject
 {
     [Required, StringLength(100)]
     public string FirstName { get; set; } = "";
@@ -14,6 +14,9 @@ public sealed class SaveUserProfileRequest
 
     [Required, RegularExpression(@"^\d{10}$")]
     public string MobileNumber { get; set; } = "";
+
+    [EmailAddress, StringLength(320)]
+    public string? Email { get; set; }
 
     [StringLength(300)]
     public string? Address { get; set; }
@@ -35,6 +38,25 @@ public sealed class SaveUserProfileRequest
 
     [StringLength(200)]
     public string? NearestLocation { get; set; }
+
+    [Range(typeof(decimal), "-90", "90")]
+    public decimal? Latitude { get; set; }
+
+    [Range(typeof(decimal), "-180", "180")]
+    public decimal? Longitude { get; set; }
+
+    [StringLength(20)]
+    public string? AddressType { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (Latitude.HasValue != Longitude.HasValue)
+        {
+            yield return new ValidationResult(
+                "Latitude and longitude must be provided together.",
+                [nameof(Latitude), nameof(Longitude)]);
+        }
+    }
 }
 
 public sealed record SaveUserProfileResponse(int UserId, int AddressId);
