@@ -207,24 +207,116 @@ public sealed class UsersController : ControllerBase
         }
     }
 
-    [HttpGet("by-mobile/{mobileNumber}")]
-    public async Task<IActionResult> GetByMobileNumber(
-        string mobileNumber,
-        CancellationToken cancellationToken)
+    //[HttpGet("by-mobile/{mobileNumber}")]
+    //public async Task<IActionResult> GetByMobileNumber(
+    //    string mobileNumber,
+    //    CancellationToken cancellationToken)
+    //{
+    //    var firebaseUid = FirebaseUid;
+    //    if (string.IsNullOrWhiteSpace(firebaseUid))
+    //    {
+    //        return Unauthorized();
+    //    }
+
+    //    if (string.IsNullOrWhiteSpace(mobileNumber))
+    //    {
+    //        return BadRequest(new { error = "Mobile number is required." });
+    //    }
+
+    //    var connectionString = _configuration.GetConnectionString("Default");
+
+    //    if (string.IsNullOrWhiteSpace(connectionString))
+    //    {
+    //        return Problem(
+    //            title: "Database is not configured.",
+    //            statusCode: StatusCodes.Status503ServiceUnavailable);
+    //    }
+
+    //    const string sql =
+    //        """
+    //        SELECT
+    //            u."UserId",
+    //            u."FirstName",
+    //            u."LastName",
+    //            u."MobileNumber",
+    //            a."FullAddress" AS "Address",
+    //            a."Landmark" AS "NearestLocation",
+    //            a."Area",
+    //            a."Pincode",
+    //            a."SocietyName",
+    //            a."WingName",
+    //            a."FlatNo",
+    //            a."Latitude",
+    //            a."Longitude",
+    //            a."AddressType"
+    //        FROM dbo."Users" AS u
+    //        LEFT JOIN dbo."UserAddresses" AS a
+    //            ON a."UserId" = u."UserId"
+    //            AND a."IsActive" = TRUE
+    //        WHERE u."MobileNumber" = @MobileNumber
+    //          AND u."FirebaseUid" = @FirebaseUid
+    //          AND u."IsActive" = TRUE
+    //        ORDER BY a."IsDefault" DESC, a."AddressId" ASC
+    //        LIMIT 1;
+    //        """;
+
+    //    try
+    //    {
+    //        await using var connection = new NpgsqlConnection(connectionString);
+    //        await connection.OpenAsync(cancellationToken);
+
+    //        await using var command = new NpgsqlCommand(sql, connection);
+    //        command.Parameters.Add("@MobileNumber", NpgsqlDbType.Varchar, 20).Value = mobileNumber.Trim();
+    //        command.Parameters.Add("@FirebaseUid", NpgsqlDbType.Varchar, 128).Value = firebaseUid;
+
+    //        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+    //        if (!await reader.ReadAsync(cancellationToken))
+    //        {
+    //            return NotFound(new { error = "User not found." });
+    //        }
+
+    //        return Ok(new
+    //        {
+    //            UserId = reader.GetInt32(reader.GetOrdinal("UserId")),
+    //            FirstName = reader.IsDBNull(reader.GetOrdinal("FirstName")) ? null : reader.GetString(reader.GetOrdinal("FirstName")),
+    //            LastName = reader.IsDBNull(reader.GetOrdinal("LastName")) ? null : reader.GetString(reader.GetOrdinal("LastName")),
+    //            MobileNumber = reader.GetString(reader.GetOrdinal("MobileNumber")),
+    //            Address = reader.IsDBNull(reader.GetOrdinal("Address")) ? null : reader.GetString(reader.GetOrdinal("Address")),
+    //            NearestLocation = reader.IsDBNull(reader.GetOrdinal("NearestLocation")) ? null : reader.GetString(reader.GetOrdinal("NearestLocation")),
+    //            Area = reader.IsDBNull(reader.GetOrdinal("Area")) ? null : reader.GetString(reader.GetOrdinal("Area")),
+    //            Pincode = reader.IsDBNull(reader.GetOrdinal("Pincode")) ? null : reader.GetString(reader.GetOrdinal("Pincode")),
+    //            SocietyName = reader.IsDBNull(reader.GetOrdinal("SocietyName")) ? null : reader.GetString(reader.GetOrdinal("SocietyName")),
+    //            WingName = reader.IsDBNull(reader.GetOrdinal("WingName")) ? null : reader.GetString(reader.GetOrdinal("WingName")),
+    //            FlatNo = reader.IsDBNull(reader.GetOrdinal("FlatNo")) ? null : reader.GetString(reader.GetOrdinal("FlatNo")),
+    //            Latitude = reader.IsDBNull(reader.GetOrdinal("Latitude")) ? (decimal?)null : reader.GetDecimal(reader.GetOrdinal("Latitude")),
+    //            Longitude = reader.IsDBNull(reader.GetOrdinal("Longitude")) ? (decimal?)null : reader.GetDecimal(reader.GetOrdinal("Longitude")),
+    //            AddressType = reader.IsDBNull(reader.GetOrdinal("AddressType")) ? null : reader.GetString(reader.GetOrdinal("AddressType"))
+    //        });
+    //    }
+    //    catch (PostgresException exception)
+    //    {
+    //        _logger.LogError(exception, "Failed to fetch user by mobile number.");
+    //        return Problem(
+    //        title: "Could not retrieve user profile.",
+    //        statusCode: StatusCodes.Status500InternalServerError);
+    //    }
+    //}
+
+    [HttpGet("me")]
+    public async Task<IActionResult> GetCurrentUser(
+    CancellationToken cancellationToken)
     {
-        var firebaseUid = FirebaseUid;
-        if (string.IsNullOrWhiteSpace(firebaseUid))
+        var email =
+            User.FindFirst("email")?.Value ??
+            User.FindFirst(ClaimTypes.Email)?.Value;
+
+        if (string.IsNullOrWhiteSpace(email))
         {
             return Unauthorized();
         }
 
-        if (string.IsNullOrWhiteSpace(mobileNumber))
-        {
-            return BadRequest(new { error = "Mobile number is required." });
-        }
-
         var connectionString = _configuration.GetConnectionString("Default");
-
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             return Problem(
@@ -234,31 +326,30 @@ public sealed class UsersController : ControllerBase
 
         const string sql =
             """
-            SELECT
-                u."UserId",
-                u."FirstName",
-                u."LastName",
-                u."MobileNumber",
-                a."FullAddress" AS "Address",
-                a."Landmark" AS "NearestLocation",
-                a."Area",
-                a."Pincode",
-                a."SocietyName",
-                a."WingName",
-                a."FlatNo",
-                a."Latitude",
-                a."Longitude",
-                a."AddressType"
-            FROM dbo."Users" AS u
-            LEFT JOIN dbo."UserAddresses" AS a
-                ON a."UserId" = u."UserId"
-                AND a."IsActive" = TRUE
-            WHERE u."MobileNumber" = @MobileNumber
-              AND u."FirebaseUid" = @FirebaseUid
-              AND u."IsActive" = TRUE
-            ORDER BY a."IsDefault" DESC, a."AddressId" ASC
-            LIMIT 1;
-            """;
+        SELECT
+            u."UserId",
+            u."FirstName",
+            u."LastName",
+            u."MobileNumber",
+            a."FullAddress" AS "Address",
+            a."Landmark" AS "NearestLocation",
+            a."Area",
+            a."Pincode",
+            a."SocietyName",
+            a."WingName",
+            a."FlatNo",
+            a."Latitude",
+            a."Longitude",
+            a."AddressType"
+        FROM dbo."Users" AS u
+        LEFT JOIN dbo."UserAddresses" AS a
+            ON a."UserId" = u."UserId"
+            AND a."IsActive" = TRUE
+              WHERE u."FirebaseUid" = @FirebaseUid
+        AND u."IsActive" = TRUE
+        ORDER BY a."IsDefault" DESC, a."AddressId" ASC
+        LIMIT 1;
+        """;
 
         try
         {
@@ -266,10 +357,11 @@ public sealed class UsersController : ControllerBase
             await connection.OpenAsync(cancellationToken);
 
             await using var command = new NpgsqlCommand(sql, connection);
-            command.Parameters.Add("@MobileNumber", NpgsqlDbType.Varchar, 20).Value = mobileNumber.Trim();
-            command.Parameters.Add("@FirebaseUid", NpgsqlDbType.Varchar, 128).Value = firebaseUid;
+            command.Parameters.Add("@Email", NpgsqlDbType.Varchar, 320)
+                .Value = email.Trim();
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader =
+                await command.ExecuteReaderAsync(cancellationToken);
 
             if (!await reader.ReadAsync(cancellationToken))
             {
@@ -279,27 +371,52 @@ public sealed class UsersController : ControllerBase
             return Ok(new
             {
                 UserId = reader.GetInt32(reader.GetOrdinal("UserId")),
-                FirstName = reader.IsDBNull(reader.GetOrdinal("FirstName")) ? null : reader.GetString(reader.GetOrdinal("FirstName")),
-                LastName = reader.IsDBNull(reader.GetOrdinal("LastName")) ? null : reader.GetString(reader.GetOrdinal("LastName")),
+                FirstName = reader.IsDBNull(reader.GetOrdinal("FirstName"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("FirstName")),
+                LastName = reader.IsDBNull(reader.GetOrdinal("LastName"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("LastName")),
                 MobileNumber = reader.GetString(reader.GetOrdinal("MobileNumber")),
-                Address = reader.IsDBNull(reader.GetOrdinal("Address")) ? null : reader.GetString(reader.GetOrdinal("Address")),
-                NearestLocation = reader.IsDBNull(reader.GetOrdinal("NearestLocation")) ? null : reader.GetString(reader.GetOrdinal("NearestLocation")),
-                Area = reader.IsDBNull(reader.GetOrdinal("Area")) ? null : reader.GetString(reader.GetOrdinal("Area")),
-                Pincode = reader.IsDBNull(reader.GetOrdinal("Pincode")) ? null : reader.GetString(reader.GetOrdinal("Pincode")),
-                SocietyName = reader.IsDBNull(reader.GetOrdinal("SocietyName")) ? null : reader.GetString(reader.GetOrdinal("SocietyName")),
-                WingName = reader.IsDBNull(reader.GetOrdinal("WingName")) ? null : reader.GetString(reader.GetOrdinal("WingName")),
-                FlatNo = reader.IsDBNull(reader.GetOrdinal("FlatNo")) ? null : reader.GetString(reader.GetOrdinal("FlatNo")),
-                Latitude = reader.IsDBNull(reader.GetOrdinal("Latitude")) ? (decimal?)null : reader.GetDecimal(reader.GetOrdinal("Latitude")),
-                Longitude = reader.IsDBNull(reader.GetOrdinal("Longitude")) ? (decimal?)null : reader.GetDecimal(reader.GetOrdinal("Longitude")),
-                AddressType = reader.IsDBNull(reader.GetOrdinal("AddressType")) ? null : reader.GetString(reader.GetOrdinal("AddressType"))
+                Address = reader.IsDBNull(reader.GetOrdinal("Address"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("Address")),
+                NearestLocation = reader.IsDBNull(reader.GetOrdinal("NearestLocation"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("NearestLocation")),
+                Area = reader.IsDBNull(reader.GetOrdinal("Area"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("Area")),
+                Pincode = reader.IsDBNull(reader.GetOrdinal("Pincode"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("Pincode")),
+                SocietyName = reader.IsDBNull(reader.GetOrdinal("SocietyName"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("SocietyName")),
+                WingName = reader.IsDBNull(reader.GetOrdinal("WingName"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("WingName")),
+                FlatNo = reader.IsDBNull(reader.GetOrdinal("FlatNo"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("FlatNo")),
+                Latitude = reader.IsDBNull(reader.GetOrdinal("Latitude"))
+                    ? (decimal?)null
+                    : reader.GetDecimal(reader.GetOrdinal("Latitude")),
+                Longitude = reader.IsDBNull(reader.GetOrdinal("Longitude"))
+                    ? (decimal?)null
+                    : reader.GetDecimal(reader.GetOrdinal("Longitude")),
+                AddressType = reader.IsDBNull(reader.GetOrdinal("AddressType"))
+                    ? null
+                    : reader.GetString(reader.GetOrdinal("AddressType"))
             });
         }
         catch (PostgresException exception)
         {
-            _logger.LogError(exception, "Failed to fetch user by mobile number.");
+            _logger.LogError(exception, "Failed to fetch the current user profile.");
+
             return Problem(
-            title: "Could not retrieve user profile.",
-            statusCode: StatusCodes.Status500InternalServerError);
+                title: "Could not retrieve user profile.",
+                statusCode: StatusCodes.Status500InternalServerError);
         }
     }
 
