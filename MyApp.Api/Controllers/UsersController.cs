@@ -307,11 +307,8 @@ public sealed class UsersController : ControllerBase
     public async Task<IActionResult> GetCurrentUser(
     CancellationToken cancellationToken)
     {
-        var email =
-            User.FindFirst("email")?.Value ??
-            User.FindFirst(ClaimTypes.Email)?.Value;
-
-        if (string.IsNullOrWhiteSpace(email))
+        var firebaseUid = FirebaseUid;
+        if (string.IsNullOrWhiteSpace(firebaseUid))
         {
             return Unauthorized();
         }
@@ -357,8 +354,8 @@ public sealed class UsersController : ControllerBase
             await connection.OpenAsync(cancellationToken);
 
             await using var command = new NpgsqlCommand(sql, connection);
-            command.Parameters.Add("@Email", NpgsqlDbType.Varchar, 320)
-                .Value = email.Trim();
+            command.Parameters.Add("@FirebaseUid", NpgsqlDbType.Varchar, 128)
+                .Value = firebaseUid;
 
             await using var reader =
                 await command.ExecuteReaderAsync(cancellationToken);
