@@ -19,8 +19,10 @@ public class ProductsController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IEnumerable<Products>>> GetProducts()
     {
-        // Ordering by the actual property in your model
-        var products = await _context.Products.OrderBy(p => p.DisplayOrder).ToListAsync();
+        var products = await _context.Products
+            .Include(product => product.Variants)
+            .OrderBy(product => product.DisplayOrder)
+            .ToListAsync();
 
         return Ok(products);
     }

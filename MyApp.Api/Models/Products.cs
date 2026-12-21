@@ -14,6 +14,14 @@
 
         public string? ImageUrl { get; set; }
 
+        public ICollection<ProductVariant> Variants { get; set; } = [];
+
+        public decimal? Price => Variants
+            .Where(variant => variant.IsAvailable)
+            .OrderBy(variant => variant.DisplayOrder)
+            .Select(variant => (decimal?)variant.Price)
+            .FirstOrDefault();
+
         public bool IsAvailable { get; set; }
 
         public int DisplayOrder { get; set; }
