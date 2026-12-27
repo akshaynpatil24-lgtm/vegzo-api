@@ -204,12 +204,12 @@ public sealed class OrdersController : ControllerBase
                     """
                     INSERT INTO dbo."OrderItems"
                         ("OrderId", "ProductId", "VariantId", "ProductName",
-                         "VariantName", "WeightInGrams", "UnitPrice",
-                         "Quantity", "LineTotal")
+                         "MarathiName", "VariantName", "QuantityValue",
+                         "UnitType", "UnitPrice", "Quantity", "LineTotal")
                     VALUES
                         (@OrderId, @ProductId, @VariantId, @ProductName,
-                         @VariantName, @WeightInGrams, @UnitPrice,
-                         @Quantity, @LineTotal);
+                         @MarathiName, @VariantName, @QuantityValue,
+                         @UnitType, @UnitPrice, @Quantity, @LineTotal);
                     """,
                     connection,
                     transaction);
@@ -223,10 +223,18 @@ public sealed class OrdersController : ControllerBase
                         : DBNull.Value;
                 insertItem.Parameters.Add("@ProductName", NpgsqlDbType.Varchar, 200)
                     .Value = item.productName;
+                insertItem.Parameters.Add("@MarathiName", NpgsqlDbType.Varchar, 200)
+                    .Value = item.marathiName is null
+                        ? DBNull.Value
+                        : item.marathiName;
                 insertItem.Parameters.Add("@VariantName", NpgsqlDbType.Varchar, 100)
                     .Value = item.variantName;
-                insertItem.Parameters.Add("@WeightInGrams", NpgsqlDbType.Integer)
-                    .Value = item.weightInGrams;
+                AddMoneyParameter(
+                    insertItem,
+                    "@QuantityValue",
+                    item.quantityValue);
+                insertItem.Parameters.Add("@UnitType", NpgsqlDbType.Varchar, 30)
+                    .Value = item.unitType;
                 AddMoneyParameter(insertItem, "@UnitPrice", item.unitPrice);
                 insertItem.Parameters.Add("@Quantity", NpgsqlDbType.Integer)
                     .Value = item.quantity;
@@ -344,8 +352,8 @@ public sealed class OrdersController : ControllerBase
             await using (var command = new NpgsqlCommand(
                 """
                 SELECT "OrderId", "ProductId", "VariantId", "ProductName",
-                       "VariantName", "WeightInGrams", "UnitPrice",
-                       "Quantity", "LineTotal"
+                       "MarathiName", "VariantName", "QuantityValue",
+                       "UnitType", "UnitPrice", "Quantity", "LineTotal"
                 FROM dbo."OrderItems"
                 WHERE "OrderId" = ANY(@OrderIds)
                 ORDER BY "OrderItemId";
@@ -365,11 +373,14 @@ public sealed class OrdersController : ControllerBase
                         reader.GetInt64(1),
                         reader.IsDBNull(2) ? null : reader.GetInt64(2),
                         reader.GetString(3),
-                        reader.GetString(4),
-                        reader.GetInt32(5),
+                        reader.IsDBNull(4) ? null : reader.GetString(4),
+                        reader.GetString(5),
                         reader.GetDecimal(6),
-                        reader.GetInt32(7),
-                        reader.GetDecimal(8));
+                        reader.GetString(7),
+                        WeightInGrams(reader.GetDecimal(6), reader.GetString(7)),
+                        reader.GetDecimal(8),
+                        reader.GetInt32(9),
+                        reader.GetDecimal(10));
                     itemsByOrder[
                         Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture)
                     ].Add(item);
@@ -492,8 +503,9 @@ public sealed class OrdersController : ControllerBase
         var items = new List<OrderItemData>();
         await using (var command = new NpgsqlCommand(
             """
-            SELECT "ProductId", "VariantId", "ProductName", "VariantName",
-                   "WeightInGrams", "UnitPrice", "Quantity", "LineTotal"
+            SELECT "ProductId", "VariantId", "ProductName", "MarathiName",
+                   "VariantName", "QuantityValue", "UnitType", "UnitPrice",
+                   "Quantity", "LineTotal"
             FROM dbo."OrderItems"
             WHERE "OrderId" = @OrderId
             ORDER BY "OrderItemId";
@@ -513,11 +525,14 @@ public sealed class OrdersController : ControllerBase
                         ? null
                         : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
                     reader.GetString(2),
-                    reader.GetString(3),
-                    reader.GetInt32(4),
+                    reader.IsDBNull(3) ? null : reader.GetString(3),
+                    reader.GetString(4),
                     reader.GetDecimal(5),
-                    reader.GetInt32(6),
-                    reader.GetDecimal(7)));
+                    reader.GetString(6),
+                    WeightInGrams(reader.GetDecimal(5), reader.GetString(6)),
+                    reader.GetDecimal(7),
+                    reader.GetInt32(8),
+                    reader.GetDecimal(9)));
             }
         }
 
@@ -582,8 +597,9 @@ public sealed class OrdersController : ControllerBase
         {
             const string query =
                 """
-                SELECT p."ProductId", p."ProductName", v."VariantId",
-                       v."VariantName", v."WeightInGrams", v."Price"
+                SELECT p."ProductId", p."ProductName", p."MarathiName",
+                       v."VariantId", v."VariantName", v."QuantityValue",
+                       v."UnitType", v."WeightInGrams", v."Price"
                 FROM dbo."Products" AS p
                 INNER JOIN dbo."ProductVariants" AS v
                     ON v."ProductId" = p."ProductId"
@@ -613,13 +629,16 @@ public sealed class OrdersController : ControllerBase
 
             items.Add(new OrderItemData(
                 reader.GetInt64(0),
-                reader.GetInt64(2),
+                reader.GetInt64(3),
                 reader.GetString(1),
-                reader.GetString(3),
-                reader.GetInt32(4),
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.GetString(4),
                 reader.GetDecimal(5),
+                reader.GetString(6),
+                reader.GetInt32(7),
+                reader.GetDecimal(8),
                 requested.Quantity,
-                reader.GetDecimal(5) * requested.Quantity));
+                reader.GetDecimal(8) * requested.Quantity));
         }
         return items;
     }
@@ -647,6 +666,17 @@ public sealed class OrdersController : ControllerBase
         var date = DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
         var suffix = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
         return $"VZ-{date}-{suffix}";
+    }
+
+    private static int WeightInGrams(decimal quantityValue, string unitType)
+    {
+        return unitType.Trim().ToLowerInvariant() switch
+        {
+            "kg" or "kilogram" or "kilograms" =>
+                (int)decimal.Round(quantityValue * 1000m),
+            "g" or "gram" or "grams" => (int)decimal.Round(quantityValue),
+            _ => 0
+        };
     }
 
     private static string? ReadCouponCode(string? remarks)
@@ -706,8 +736,11 @@ public sealed class OrdersController : ControllerBase
                 item.productId,
                 item.variantId,
                 item.productName,
+                item.marathiName,
                 item.variantName,
                 item.weightInGrams,
+                item.quantityValue,
+                item.unitType,
                 item.unitPrice,
                 item.quantity,
                 item.lineTotal
@@ -738,7 +771,10 @@ public sealed class OrdersController : ControllerBase
         long productId,
         long? variantId,
         string productName,
+        string? marathiName,
         string variantName,
+        decimal quantityValue,
+        string unitType,
         int weightInGrams,
         decimal unitPrice,
         int quantity,
