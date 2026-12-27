@@ -57,12 +57,12 @@ public sealed class OrdersController : ControllerBase
                 IsolationLevel.Serializable,
                 cancellationToken);
 
-            var userId = await FindUserId(
+            var user = await FindCustomer(
                 connection,
                 transaction,
                 firebaseUid,
                 cancellationToken);
-            if (userId is null)
+            if (user is null)
             {
                 await transaction.RollbackAsync(cancellationToken);
                 return NotFound(new { error = "Customer profile was not found." });
@@ -71,7 +71,7 @@ public sealed class OrdersController : ControllerBase
             var previousOrder = await FindOrderByIdempotencyKey(
                 connection,
                 transaction,
-                userId.Value,
+                user.UserId,
                 request.IdempotencyKey,
                 cancellationToken);
             if (previousOrder is not null)
@@ -83,7 +83,7 @@ public sealed class OrdersController : ControllerBase
             var address = await FindDefaultAddress(
                 connection,
                 transaction,
-                userId.Value,
+                user.UserId,
                 cancellationToken);
             if (address is null)
             {
@@ -134,17 +134,19 @@ public sealed class OrdersController : ControllerBase
             await using (var insertOrder = new NpgsqlCommand(
                 """
                 INSERT INTO dbo."Orders"
-                    ("OrderNumber", "UserId", "IdempotencyKey", "Status",
-                     "PaymentMethod", "PaymentStatus", "CouponCode",
-                     "ItemTotal", "DiscountAmount", "DeliveryFee",
-                     "HandlingFee", "AmountToPay", "DeliveryAddress",
-                     "CreatedAt", "UpdatedAt")
+                    ("OrderNumber", "UserId", "AddressId", "CustomerName",
+                     "MobileNumber", "DeliveryAddress", "Landmark", "Area",
+                     "City", "Pincode", "SubTotal", "DeliveryCharge",
+                     "DiscountAmount", "GrandTotal", "CustomerRemarks",
+                     "OrderedAt", "IdempotencyKey", "OrderStatus",
+                     "PaymentMethod", "PaymentStatus", "HandlingCharge")
                 VALUES
-                    (@OrderNumber, @UserId, @IdempotencyKey, 'Placed',
-                     'Cash/UPI on delivery', 'Pending', @CouponCode,
-                     @ItemTotal, @DiscountAmount, @DeliveryFee,
-                     @HandlingFee, @AmountToPay, @DeliveryAddress,
-                     NOW() AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC')
+                    (@OrderNumber, @UserId, @AddressId, @CustomerName,
+                     @MobileNumber, @DeliveryAddress, @Landmark, @Area,
+                     @City, @Pincode, @SubTotal, @DeliveryCharge,
+                     @DiscountAmount, @GrandTotal, @CustomerRemarks,
+                     NOW() AT TIME ZONE 'UTC', @IdempotencyKey, 'Placed',
+                     'Cash/UPI on delivery', 'Pending', @HandlingCharge)
                 RETURNING "OrderId";
                 """,
                 connection,
@@ -153,24 +155,40 @@ public sealed class OrdersController : ControllerBase
                 insertOrder.Parameters.Add("@OrderNumber", NpgsqlDbType.Varchar, 40)
                     .Value = orderNumber;
                 insertOrder.Parameters.Add("@UserId", NpgsqlDbType.Integer)
-                    .Value = userId.Value;
+                    .Value = user.UserId;
+                insertOrder.Parameters.Add("@AddressId", NpgsqlDbType.Integer)
+                    .Value = address.AddressId;
+                insertOrder.Parameters.Add("@CustomerName", NpgsqlDbType.Varchar, 200)
+                    .Value = user.CustomerName;
+                insertOrder.Parameters.Add("@MobileNumber", NpgsqlDbType.Varchar, 20)
+                    .Value = user.MobileNumber;
+                insertOrder.Parameters.Add("@Landmark", NpgsqlDbType.Varchar, 200)
+                    .Value = address.Landmark;
+                insertOrder.Parameters.Add("@Area", NpgsqlDbType.Varchar, 100)
+                    .Value = address.Area;
+                insertOrder.Parameters.Add("@City", NpgsqlDbType.Varchar, 100)
+                    .Value = address.City;
+                insertOrder.Parameters.Add("@Pincode", NpgsqlDbType.Varchar, 10)
+                    .Value = address.Pincode;
                 insertOrder.Parameters.Add("@IdempotencyKey", NpgsqlDbType.Varchar, 64)
                     .Value = request.IdempotencyKey;
-                insertOrder.Parameters.Add("@CouponCode", NpgsqlDbType.Varchar, 40)
-                    .Value = coupon is null ? DBNull.Value : coupon.Code;
-                AddMoneyParameter(insertOrder, "@ItemTotal", itemTotal);
+                insertOrder.Parameters.Add("@CustomerRemarks", NpgsqlDbType.Varchar, 1000)
+                    .Value = coupon is null
+                        ? "Cash/UPI on delivery"
+                        : $"Cash/UPI on delivery; Coupon {coupon.Code} applied";
+                AddMoneyParameter(insertOrder, "@SubTotal", itemTotal);
                 AddMoneyParameter(
                     insertOrder,
                     "@DiscountAmount",
                     coupon?.Discount ?? 0m);
-                AddMoneyParameter(insertOrder, "@DeliveryFee", deliveryFee);
-                AddMoneyParameter(insertOrder, "@HandlingFee", HandlingCharge);
-                AddMoneyParameter(insertOrder, "@AmountToPay", amountToPay);
+                AddMoneyParameter(insertOrder, "@DeliveryCharge", deliveryFee);
+                AddMoneyParameter(insertOrder, "@HandlingCharge", HandlingCharge);
+                AddMoneyParameter(insertOrder, "@GrandTotal", amountToPay);
                 insertOrder.Parameters.Add(
                         "@DeliveryAddress",
                         NpgsqlDbType.Varchar,
                         1000)
-                    .Value = address;
+                    .Value = address.FullAddress;
                 var result = await insertOrder.ExecuteScalarAsync(cancellationToken);
                 if (result is null || result is DBNull)
                 {
@@ -233,7 +251,7 @@ public sealed class OrdersController : ControllerBase
                     deliveryFee,
                     HandlingCharge,
                     amountToPay,
-                    address,
+                    address.FullAddress,
                     DateTime.UtcNow,
                     validatedItems));
         }
@@ -269,12 +287,12 @@ public sealed class OrdersController : ControllerBase
         {
             await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync(cancellationToken);
-            var userId = await FindUserId(
+            var user = await FindCustomer(
                 connection,
                 transaction: null,
                 firebaseUid,
                 cancellationToken);
-            if (userId is null)
+            if (user is null)
             {
                 return NotFound(new { error = "Customer profile was not found." });
             }
@@ -282,29 +300,31 @@ public sealed class OrdersController : ControllerBase
             var orders = new List<OrderData>();
             await using (var command = new NpgsqlCommand(
                 """
-                SELECT "OrderId", "OrderNumber", "Status", "PaymentMethod",
-                       "PaymentStatus", "CouponCode", "ItemTotal",
-                       "DiscountAmount", "DeliveryFee", "HandlingFee",
-                       "AmountToPay", "DeliveryAddress", "CreatedAt"
+                SELECT "OrderId", "OrderNumber", COALESCE("OrderStatus", 'Placed'),
+                       COALESCE("PaymentMethod", 'Cash/UPI on delivery'),
+                       COALESCE("PaymentStatus", 'Pending'), "CustomerRemarks",
+                       "SubTotal", "DiscountAmount", "DeliveryCharge",
+                       "HandlingCharge", "GrandTotal", "DeliveryAddress",
+                       "OrderedAt"
                 FROM dbo."Orders"
                 WHERE "UserId" = @UserId
-                ORDER BY "CreatedAt" DESC, "OrderId" DESC;
+                ORDER BY "OrderedAt" DESC, "OrderId" DESC;
                 """,
                 connection))
             {
                 command.Parameters.Add("@UserId", NpgsqlDbType.Integer)
-                    .Value = userId.Value;
+                    .Value = user.UserId;
                 await using var reader = await command.ExecuteReaderAsync(
                     cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
                     orders.Add(new OrderData(
-                        reader.GetInt64(0),
+                        Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
                         reader.GetString(1),
                         reader.GetString(2),
                         reader.GetString(3),
                         reader.GetString(4),
-                        reader.IsDBNull(5) ? null : reader.GetString(5),
+                        ReadCouponCode(reader.IsDBNull(5) ? null : reader.GetString(5)),
                         reader.GetDecimal(6),
                         reader.GetDecimal(7),
                         reader.GetDecimal(8),
@@ -350,7 +370,9 @@ public sealed class OrdersController : ControllerBase
                         reader.GetDecimal(6),
                         reader.GetInt32(7),
                         reader.GetDecimal(8));
-                    itemsByOrder[reader.GetInt64(0)].Add(item);
+                    itemsByOrder[
+                        Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture)
+                    ].Add(item);
                 }
 
                 orders = orders
@@ -385,7 +407,7 @@ public sealed class OrdersController : ControllerBase
         }
     }
 
-    private async Task<int?> FindUserId(
+    private async Task<CustomerData?> FindCustomer(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
         string firebaseUid,
@@ -393,7 +415,7 @@ public sealed class OrdersController : ControllerBase
     {
         await using var command = new NpgsqlCommand(
             """
-            SELECT "UserId"
+            SELECT "UserId", "FullName", "MobileNumber"
             FROM dbo."Users"
             WHERE "FirebaseUid" = @FirebaseUid
               AND "IsActive" = TRUE;
@@ -402,10 +424,16 @@ public sealed class OrdersController : ControllerBase
             transaction);
         command.Parameters.Add("@FirebaseUid", NpgsqlDbType.Varchar, 128)
             .Value = firebaseUid;
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is null || result is DBNull
-            ? null
-            : Convert.ToInt32(result, CultureInfo.InvariantCulture);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new CustomerData(
+            Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture),
+            reader.GetString(1),
+            reader.GetString(2));
     }
 
     private static async Task<object?> FindOrderByIdempotencyKey(
@@ -418,10 +446,12 @@ public sealed class OrdersController : ControllerBase
         OrderData? order = null;
         await using (var command = new NpgsqlCommand(
             """
-            SELECT "OrderId", "OrderNumber", "Status", "PaymentMethod",
-                   "PaymentStatus", "CouponCode", "ItemTotal",
-                   "DiscountAmount", "DeliveryFee", "HandlingFee",
-                   "AmountToPay", "DeliveryAddress", "CreatedAt"
+            SELECT "OrderId", "OrderNumber", COALESCE("OrderStatus", 'Placed'),
+                   COALESCE("PaymentMethod", 'Cash/UPI on delivery'),
+                   COALESCE("PaymentStatus", 'Pending'), "CustomerRemarks",
+                   "SubTotal", "DiscountAmount", "DeliveryCharge",
+                   "HandlingCharge", "GrandTotal", "DeliveryAddress",
+                   "OrderedAt"
             FROM dbo."Orders"
             WHERE "UserId" = @UserId
               AND "IdempotencyKey" = @IdempotencyKey;
@@ -437,12 +467,12 @@ public sealed class OrdersController : ControllerBase
             if (await reader.ReadAsync(cancellationToken))
             {
                 order = new OrderData(
-                    reader.GetInt64(0),
+                    Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
                     reader.GetString(1),
                     reader.GetString(2),
                     reader.GetString(3),
                     reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5),
+                    ReadCouponCode(reader.IsDBNull(5) ? null : reader.GetString(5)),
                     reader.GetDecimal(6),
                     reader.GetDecimal(7),
                     reader.GetDecimal(8),
@@ -478,8 +508,10 @@ public sealed class OrdersController : ControllerBase
             while (await reader.ReadAsync(cancellationToken))
             {
                 items.Add(new OrderItemData(
-                    reader.GetInt64(0),
-                    reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                    Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
+                    reader.IsDBNull(1)
+                        ? null
+                        : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture),
                     reader.GetString(2),
                     reader.GetString(3),
                     reader.GetInt32(4),
@@ -505,7 +537,7 @@ public sealed class OrdersController : ControllerBase
             items);
     }
 
-    private static async Task<string?> FindDefaultAddress(
+    private static async Task<DeliveryAddressData?> FindDefaultAddress(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         int userId,
@@ -513,7 +545,8 @@ public sealed class OrdersController : ControllerBase
     {
         await using var command = new NpgsqlCommand(
             """
-            SELECT "FullAddress"
+            SELECT "AddressId", "FullAddress", "Landmark", "Area", "City",
+                   "Pincode"
             FROM dbo."UserAddresses"
             WHERE "UserId" = @UserId
               AND "IsActive" = TRUE
@@ -523,8 +556,19 @@ public sealed class OrdersController : ControllerBase
             connection,
             transaction);
         command.Parameters.Add("@UserId", NpgsqlDbType.Integer).Value = userId;
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is null || result is DBNull ? null : result.ToString();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new DeliveryAddressData(
+            Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture),
+            reader.GetString(1),
+            reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+            reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+            reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+            reader.IsDBNull(5) ? string.Empty : reader.GetString(5));
     }
 
     private static async Task<List<OrderItemData>?> ValidateOrderItems(
@@ -605,6 +649,22 @@ public sealed class OrdersController : ControllerBase
         return $"VZ-{date}-{suffix}";
     }
 
+    private static string? ReadCouponCode(string? remarks)
+    {
+        const string marker = "Coupon ";
+        var markerIndex = remarks?.IndexOf(
+            marker,
+            StringComparison.OrdinalIgnoreCase) ?? -1;
+        if (markerIndex < 0)
+        {
+            return null;
+        }
+
+        var start = markerIndex + marker.Length;
+        var end = remarks!.IndexOf(' ', start);
+        return end < 0 ? remarks[start..] : remarks[start..end];
+    }
+
     private static void AddMoneyParameter(
         NpgsqlCommand command,
         string name,
@@ -660,6 +720,19 @@ public sealed class OrdersController : ControllerBase
         User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
     private sealed record CouponData(string Code, decimal Discount);
+
+    private sealed record CustomerData(
+        int UserId,
+        string CustomerName,
+        string MobileNumber);
+
+    private sealed record DeliveryAddressData(
+        int AddressId,
+        string FullAddress,
+        string Landmark,
+        string Area,
+        string City,
+        string Pincode);
 
     private sealed record OrderItemData(
         long productId,
