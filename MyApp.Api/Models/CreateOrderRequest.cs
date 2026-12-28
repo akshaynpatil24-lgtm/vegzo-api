@@ -14,6 +14,10 @@ public sealed class CreateOrderRequest
     public List<CreateOrderItemRequest> Items { get; set; } = [];
 
     public string? CouponCode { get; set; }
+
+    [Required]
+    [RegularExpression("^(Cash/UPI on delivery|Google Pay|PhonePe|UPI QR code)$")]
+    public string PaymentMethod { get; set; } = "Cash/UPI on delivery";
 }
 
 public sealed class CreateOrderItemRequest

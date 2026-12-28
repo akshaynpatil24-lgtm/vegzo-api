@@ -146,7 +146,7 @@ public sealed class OrdersController : ControllerBase
                      @City, @Pincode, @SubTotal, @DeliveryCharge,
                      @DiscountAmount, @GrandTotal, @CustomerRemarks,
                      NOW() AT TIME ZONE 'UTC', @IdempotencyKey, 'Placed',
-                     'Cash/UPI on delivery', 'Pending', @HandlingCharge)
+                     @PaymentMethod, 'Pending', @HandlingCharge)
                 RETURNING "OrderId";
                 """,
                 connection,
@@ -172,10 +172,12 @@ public sealed class OrdersController : ControllerBase
                     .Value = address.Pincode;
                 insertOrder.Parameters.Add("@IdempotencyKey", NpgsqlDbType.Varchar, 64)
                     .Value = request.IdempotencyKey;
+                insertOrder.Parameters.Add("@PaymentMethod", NpgsqlDbType.Varchar, 50)
+                    .Value = request.PaymentMethod;
                 insertOrder.Parameters.Add("@CustomerRemarks", NpgsqlDbType.Varchar, 1000)
                     .Value = coupon is null
-                        ? "Cash/UPI on delivery"
-                        : $"Cash/UPI on delivery; Coupon {coupon.Code} applied";
+                        ? request.PaymentMethod
+                        : $"{request.PaymentMethod}; Coupon {coupon.Code} applied";
                 AddMoneyParameter(insertOrder, "@SubTotal", itemTotal);
                 AddMoneyParameter(
                     insertOrder,
@@ -251,7 +253,7 @@ public sealed class OrdersController : ControllerBase
                 BuildOrderResponse(
                     orderNumber,
                     "Placed",
-                    "Cash/UPI on delivery",
+                    request.PaymentMethod,
                     "Pending",
                     coupon?.Code,
                     itemTotal,
