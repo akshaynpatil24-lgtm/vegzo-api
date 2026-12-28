@@ -9,6 +9,17 @@ AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
 
 var builder = WebApplication.CreateBuilder(args);
 
+var portValue = Environment.GetEnvironmentVariable("PORT");
+var port = string.IsNullOrWhiteSpace(portValue)
+    ? 8080
+    : int.TryParse(portValue, out var configuredPort) &&
+      configuredPort is > 0 and <= 65535
+        ? configuredPort
+        : throw new InvalidOperationException(
+            "The PORT environment variable must be a valid TCP port.");
+
+builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
+
 var firebaseProjectId =
     builder.Configuration["Firebase:ProjectId"] ?? "vegzovegetable-1d049";
 
@@ -72,6 +83,8 @@ builder.Services.AddCors(options =>
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
+
+app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
 
 app.UseSwagger();
 app.UseSwaggerUI(options =>
