@@ -4,6 +4,7 @@ using Microsoft.OpenApi;
 using Microsoft.OpenApi.MicrosoftExtensions;
 using System.Linq;
 using YourProjectName.Data; // Replace with your actual namespace
+using MyApp.Api.Services;
 
 AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
 
@@ -48,6 +49,11 @@ builder.Services
     });
 
 builder.Services.AddControllers();
+builder.Services.AddHttpClient("Cashfree", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+});
+builder.Services.AddScoped<CashfreeGateway>();
 builder.Services.AddEndpointsApiExplorer();
 
 builder.Services.AddSwaggerGen(options =>

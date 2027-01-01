@@ -2,9 +2,11 @@ using System.Data;
 using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MyApp.Api.Models;
+using MyApp.Api.Services;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -21,13 +23,16 @@ public sealed class OrdersController : ControllerBase
 
     private readonly IConfiguration _configuration;
     private readonly ILogger<OrdersController> _logger;
+    private readonly CashfreeGateway _cashfreeGateway;
 
     public OrdersController(
         IConfiguration configuration,
-        ILogger<OrdersController> logger)
+        ILogger<OrdersController> logger,
+        CashfreeGateway cashfreeGateway)
     {
         _configuration = configuration;
         _logger = logger;
+        _cashfreeGateway = cashfreeGateway;
     }
 
     [HttpPost]
@@ -77,7 +82,11 @@ public sealed class OrdersController : ControllerBase
             if (previousOrder is not null)
             {
                 await transaction.RollbackAsync(cancellationToken);
-                return Ok(previousOrder);
+                return await BuildOrderResult(
+                    previousOrder,
+                    user,
+                    StatusCodes.Status200OK,
+                    cancellationToken);
             }
 
             var address = await FindDefaultAddress(
@@ -248,9 +257,9 @@ public sealed class OrdersController : ControllerBase
             }
 
             await transaction.CommitAsync(cancellationToken);
-            return StatusCode(
-                StatusCodes.Status201Created,
-                BuildOrderResponse(
+            return await BuildOrderResult(
+                new OrderData(
+                    orderId,
                     orderNumber,
                     "Placed",
                     request.PaymentMethod,
@@ -263,7 +272,24 @@ public sealed class OrdersController : ControllerBase
                     amountToPay,
                     address.FullAddress,
                     DateTime.UtcNow,
-                    validatedItems));
+                    validatedItems),
+                user,
+                StatusCodes.Status201Created,
+                cancellationToken);
+        }
+        catch (CashfreeConfigurationException)
+        {
+            return Problem(
+                title: "Online payment is not configured.",
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (CashfreeGatewayException exception)
+        {
+            _logger.LogWarning(exception, "Cashfree order setup failed.");
+            return Problem(
+                title: "Could not start the online payment.",
+                detail: "Your cart is unchanged. Please retry or select another payment method.",
+                statusCode: StatusCodes.Status502BadGateway);
         }
         catch (PostgresException exception)
         {
@@ -272,6 +298,222 @@ public sealed class OrdersController : ControllerBase
                 title: "Could not place your order.",
                 detail: "Please retry. If the problem continues, contact support.",
                 statusCode: StatusCodes.Status500InternalServerError);
+        }
+    }
+
+    [HttpPost("{orderNumber}/verify-payment")]
+    public async Task<IActionResult> VerifyPayment(
+        string orderNumber,
+        CancellationToken cancellationToken)
+    {
+        var firebaseUid = FirebaseUid;
+        if (string.IsNullOrWhiteSpace(firebaseUid))
+        {
+            return Unauthorized();
+        }
+
+        var connectionString = _configuration.GetConnectionString("Default");
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return Problem(
+                title: "Database is not configured.",
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        try
+        {
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            var user = await FindCustomer(
+                connection,
+                transaction: null,
+                firebaseUid,
+                cancellationToken);
+            if (user is null)
+            {
+                return NotFound(new { error = "Customer profile was not found." });
+            }
+
+            var order = await FindPaymentOrder(
+                connection,
+                user.UserId,
+                orderNumber,
+                cancellationToken);
+            if (order is null)
+            {
+                return NotFound(new { error = "Order was not found." });
+            }
+            if (!IsCashfreePayment(order.PaymentMethod))
+            {
+                return Conflict(new { error = "This order does not use online payment." });
+            }
+            if (order.PaymentStatus.Equals(
+                    "Paid",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return Ok(new { orderNumber, paymentStatus = "Paid" });
+            }
+
+            var cashfreeOrder = await _cashfreeGateway.GetOrderStatusAsync(
+                orderNumber,
+                cancellationToken);
+            if (cashfreeOrder.OrderId != orderNumber ||
+                cashfreeOrder.Amount != order.Amount ||
+                !cashfreeOrder.Currency.Equals(
+                    "INR",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning(
+                    "Cashfree order amount or currency did not match local order {OrderNumber}.",
+                    orderNumber);
+                return Conflict(new
+                {
+                    error = "The payment details do not match this order."
+                });
+            }
+
+            if (cashfreeOrder.Status.Equals(
+                    "PAID",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                await MarkOrderPaid(
+                    connection,
+                    orderNumber,
+                    order.Amount,
+                    cancellationToken);
+                return Ok(new { orderNumber, paymentStatus = "Paid" });
+            }
+
+            return Ok(new { orderNumber, paymentStatus = order.PaymentStatus });
+        }
+        catch (CashfreeConfigurationException)
+        {
+            return Problem(
+                title: "Online payment is not configured.",
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (CashfreeGatewayException exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Could not verify Cashfree payment for order {OrderNumber}.",
+                orderNumber);
+            return Problem(
+                title: "Could not verify the payment yet.",
+                detail: "Please check your order again in a moment.",
+                statusCode: StatusCodes.Status502BadGateway);
+        }
+        catch (PostgresException exception)
+        {
+            _logger.LogError(
+                exception,
+                "Could not verify payment for order {OrderNumber}.",
+                orderNumber);
+            return Problem(
+                title: "Could not verify the payment yet.",
+                statusCode: StatusCodes.Status500InternalServerError);
+        }
+    }
+
+    [AllowAnonymous]
+    [HttpPost("cashfree/webhook")]
+    public async Task<IActionResult> CashfreeWebhook(
+        CancellationToken cancellationToken)
+    {
+        var timestamp = Request.Headers["x-webhook-timestamp"].ToString();
+        var signature = Request.Headers["x-webhook-signature"].ToString();
+        using var reader = new StreamReader(Request.Body);
+        var rawBody = await reader.ReadToEndAsync(cancellationToken);
+        if (!_cashfreeGateway.TryVerifyWebhook(timestamp, rawBody, signature))
+        {
+            return Unauthorized();
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(rawBody);
+            var root = document.RootElement;
+            var eventType = ReadJsonString(root, "type");
+            if (!eventType.Equals(
+                    "PAYMENT_SUCCESS_WEBHOOK",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return Ok();
+            }
+
+            if (!root.TryGetProperty("data", out var data) ||
+                !data.TryGetProperty("order", out var orderData) ||
+                !data.TryGetProperty("payment", out var paymentData))
+            {
+                return BadRequest(new { error = "Invalid payment webhook payload." });
+            }
+
+            var orderNumber = ReadJsonString(orderData, "order_id");
+            var paymentStatus = ReadJsonString(paymentData, "payment_status");
+            if (string.IsNullOrWhiteSpace(orderNumber) ||
+                !paymentStatus.Equals(
+                    "SUCCESS",
+                    StringComparison.OrdinalIgnoreCase) ||
+                !orderData.TryGetProperty("order_amount", out var amountValue) ||
+                !amountValue.TryGetDecimal(out var amount) ||
+                !ReadJsonString(orderData, "order_currency").Equals(
+                    "INR",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { error = "Invalid payment webhook payload." });
+            }
+
+            var cashfreeOrder = await _cashfreeGateway.GetOrderStatusAsync(
+                orderNumber,
+                cancellationToken);
+            if (cashfreeOrder.OrderId != orderNumber ||
+                !cashfreeOrder.Status.Equals(
+                    "PAID",
+                    StringComparison.OrdinalIgnoreCase) ||
+                cashfreeOrder.Amount != amount ||
+                !cashfreeOrder.Currency.Equals(
+                    "INR",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { error = "Cashfree payment is not verified." });
+            }
+
+            var connectionString = _configuration.GetConnectionString("Default");
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                return Problem(
+                    title: "Database is not configured.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            await using var connection = new NpgsqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await MarkOrderPaid(
+                connection,
+                orderNumber,
+                amount,
+                cancellationToken);
+            return Ok();
+        }
+        catch (JsonException)
+        {
+            return BadRequest(new { error = "Invalid payment webhook payload." });
+        }
+        catch (CashfreeConfigurationException)
+        {
+            return Problem(
+                title: "Online payment is not configured.",
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (CashfreeGatewayException exception)
+        {
+            _logger.LogWarning(exception, "Cashfree webhook verification failed.");
+            return StatusCode(StatusCodes.Status502BadGateway);
+        }
+        catch (PostgresException exception)
+        {
+            _logger.LogError(exception, "Could not save Cashfree payment status.");
+            return StatusCode(StatusCodes.Status500InternalServerError);
         }
     }
 
@@ -449,7 +691,44 @@ public sealed class OrdersController : ControllerBase
             reader.GetString(2));
     }
 
-    private static async Task<object?> FindOrderByIdempotencyKey(
+    private async Task<IActionResult> BuildOrderResult(
+        OrderData order,
+        CustomerData customer,
+        int statusCode,
+        CancellationToken cancellationToken)
+    {
+        CashfreeOrderSession? paymentSession = null;
+        if (IsCashfreePayment(order.PaymentMethod))
+        {
+            paymentSession = await _cashfreeGateway.CreateOrGetOrderAsync(
+                order.OrderNumber,
+                order.AmountToPay,
+                customer.CustomerName,
+                customer.MobileNumber,
+                cancellationToken);
+        }
+
+        return StatusCode(
+            statusCode,
+            BuildOrderResponse(
+                order.OrderNumber,
+                order.Status,
+                order.PaymentMethod,
+                order.PaymentStatus,
+                order.CouponCode,
+                order.ItemTotal,
+                order.DiscountAmount,
+                order.DeliveryFee,
+                order.HandlingFee,
+                order.AmountToPay,
+                order.DeliveryAddress,
+                order.CreatedAt,
+                order.Items,
+                paymentSession?.PaymentSessionId,
+                paymentSession is null ? null : _cashfreeGateway.Environment));
+    }
+
+    private static async Task<OrderData?> FindOrderByIdempotencyKey(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         int userId,
@@ -538,21 +817,72 @@ public sealed class OrdersController : ControllerBase
             }
         }
 
-        return BuildOrderResponse(
-            order.OrderNumber,
-            order.Status,
-            order.PaymentMethod,
-            order.PaymentStatus,
-            order.CouponCode,
-            order.ItemTotal,
-            order.DiscountAmount,
-            order.DeliveryFee,
-            order.HandlingFee,
-            order.AmountToPay,
-            order.DeliveryAddress,
-            order.CreatedAt,
-            items);
+        return order with { Items = items };
     }
+
+    private static async Task<PaymentOrderData?> FindPaymentOrder(
+        NpgsqlConnection connection,
+        int userId,
+        string orderNumber,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT "GrandTotal", COALESCE("PaymentStatus", 'Pending'),
+                   COALESCE("PaymentMethod", 'Cash/UPI on delivery')
+            FROM dbo."Orders"
+            WHERE "UserId" = @UserId
+              AND "OrderNumber" = @OrderNumber;
+            """,
+            connection);
+        command.Parameters.Add("@UserId", NpgsqlDbType.Integer).Value = userId;
+        command.Parameters.Add("@OrderNumber", NpgsqlDbType.Varchar, 40)
+            .Value = orderNumber;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+
+        return new PaymentOrderData(
+            reader.GetDecimal(0),
+            reader.GetString(1),
+            reader.GetString(2));
+    }
+
+    private static async Task MarkOrderPaid(
+        NpgsqlConnection connection,
+        string orderNumber,
+        decimal verifiedAmount,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            UPDATE dbo."Orders"
+            SET "PaymentStatus" = 'Paid'
+            WHERE "OrderNumber" = @OrderNumber
+              AND "GrandTotal" = @VerifiedAmount
+              AND "PaymentMethod" IN ('Google Pay', 'PhonePe', 'UPI QR code')
+              AND COALESCE("PaymentStatus", 'Pending') <> 'Paid';
+            """,
+            connection);
+        command.Parameters.Add("@OrderNumber", NpgsqlDbType.Varchar, 40)
+            .Value = orderNumber;
+        command.Parameters.Add("@VerifiedAmount", NpgsqlDbType.Numeric)
+            .Value = verifiedAmount;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static bool IsCashfreePayment(string paymentMethod) =>
+        paymentMethod is "Google Pay" or "PhonePe" or "UPI QR code";
+
+    private static string ReadJsonString(
+        JsonElement element,
+        string propertyName) =>
+        element.TryGetProperty(propertyName, out var property) &&
+        property.ValueKind == JsonValueKind.String
+            ? property.GetString() ?? string.Empty
+            : string.Empty;
 
     private static async Task<DeliveryAddressData?> FindDefaultAddress(
         NpgsqlConnection connection,
@@ -718,7 +1048,9 @@ public sealed class OrdersController : ControllerBase
         decimal amountToPay,
         string deliveryAddress,
         DateTime createdAt,
-        IReadOnlyCollection<OrderItemData> items) =>
+        IReadOnlyCollection<OrderItemData> items,
+        string? cashfreePaymentSessionId = null,
+        string? cashfreeEnvironment = null) =>
         new
         {
             orderNumber,
@@ -733,6 +1065,8 @@ public sealed class OrdersController : ControllerBase
             amountToPay,
             deliveryAddress,
             createdAt,
+            cashfreePaymentSessionId,
+            cashfreeEnvironment,
             items = items.Select(item => new
             {
                 item.productId,
@@ -781,6 +1115,11 @@ public sealed class OrdersController : ControllerBase
         decimal unitPrice,
         int quantity,
         decimal lineTotal);
+
+    private sealed record PaymentOrderData(
+        decimal Amount,
+        string PaymentStatus,
+        string PaymentMethod);
 
     private sealed record OrderData(
         long Id,
